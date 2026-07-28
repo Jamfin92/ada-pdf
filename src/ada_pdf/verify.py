@@ -6,6 +6,7 @@ to prove the field names/tooltips survive a different implementation.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +71,9 @@ def verify(pdf_path: Path, spec: FormSpec) -> VerificationReport:
     checks.append(Check("every field /TU equals spec tooltip", not bad_tu, str(bad_tu)))
     checks.append(Check("every field /FT matches spec type", not bad_ft, str(bad_ft)))
 
+    # --- typed values must be renderable: /DA font simple + in /DR ---
+    checks.append(_check_default_appearances(acroform, terminal))
+
     # --- widget geometry and page annot order ---
     annot_names, bad_rect = [], []
     for page in pdf.pages:
@@ -118,6 +122,33 @@ def verify(pdf_path: Path, spec: FormSpec) -> VerificationReport:
     checks.extend(_check_with_pypdf(pdf_path, spec))
 
     return VerificationReport(checks)
+
+
+_DA_FONT_RE = re.compile(r"/([^\s/]+)\s+[\d.]+\s+Tf\b")
+
+
+def _check_default_appearances(acroform, terminal) -> Check:
+    """Text-field /DA must name a non-Type0 font present in AcroForm /DR.
+
+    An Identity-H (Type0) /DA font means viewers cannot build appearance
+    streams for typed values: they render blank and screen readers only
+    announce the label.
+    """
+    dr = acroform.get("/DR") if acroform is not None else None
+    dr_fonts = dr.get("/Font") if dr is not None else None
+    bad = []
+    for name, obj in terminal:
+        if obj.get("/FT") != pikepdf.Name.Tx:
+            continue
+        m = _DA_FONT_RE.search(str(obj.get("/DA", "")))
+        font = (
+            dr_fonts.get(pikepdf.Name(f"/{m.group(1)}"))
+            if m and dr_fonts is not None
+            else None
+        )
+        if font is None or font.get("/Subtype") == pikepdf.Name.Type0:
+            bad.append(name)
+    return Check("text-field /DA uses a simple font from /DR", not bad, str(bad))
 
 
 def _check_structure(pdf, terminal, expected_names) -> list[Check]:

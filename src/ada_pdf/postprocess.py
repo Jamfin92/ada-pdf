@@ -10,6 +10,10 @@ into the structure tree. This module closes those gaps:
    reading order, with OBJR references and ParentTree back-links.
 3. Catalog/viewer metadata: /Lang, /MarkInfo, DisplayDocTitle,
    page /Tabs /S, DocInfo /Title.
+4. Text-field /DA rewritten to a standard /Helv Type1 font.
+   WeasyPrint's /DA points at the page's subset-embedded Identity-H
+   font, which viewers cannot encode typed values with — the value
+   renders blank and screen readers in browse mode read only labels.
 
 Every step is idempotent, so re-running (or upgrading to a WeasyPrint
 that fixes #2726 natively) is harmless.
@@ -17,6 +21,7 @@ that fixes #2726 natively) is harmless.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 
@@ -28,6 +33,7 @@ from ada_pdf.spec import FieldType, FormSpec
 @dataclass
 class PostProcessReport:
     tooltips_set: int = 0
+    da_fixed: int = 0
     structure_mode: str = "skipped"  # "repurposed" | "appended" | "already-tagged"
     warnings: list[str] = dc_field(default_factory=list)
 
@@ -95,6 +101,7 @@ def fix(pdf_path: Path, spec: FormSpec) -> PostProcessReport:
     with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
         field_map = _build_field_map(pdf, spec)
         _set_tooltips(field_map, spec, report)
+        _fix_default_appearances(pdf, field_map, report)
         _set_catalog(pdf, spec)
         _set_tabs(pdf)
         _set_doc_info(pdf, spec, report)
@@ -124,6 +131,43 @@ def _set_tooltips(field_map, spec: FormSpec, report: PostProcessReport) -> None:
         obj, _ = field_map[spec_field.name]
         obj.TU = pikepdf.String(spec_field.tooltip)
         report.tooltips_set += 1
+
+
+_DA_SIZE_RE = re.compile(r"([\d.]+)\s+Tf\b")
+_DA_COLOR_RE = re.compile(r"((?:[\d.]+\s+){1,4})(rg|g|k)\b")
+
+
+def _fix_default_appearances(pdf, field_map, report: PostProcessReport) -> None:
+    """Point text-field /DA at a non-subset WinAnsi /Helv, keeping size/color.
+
+    Identity-H fonts map 2-byte glyph IDs, so a viewer regenerating the
+    appearance for a typed value (NeedAppearances) produces blank glyphs.
+    """
+    acroform = pdf.Root.AcroForm
+    if "/DR" not in acroform:
+        acroform.DR = pikepdf.Dictionary()
+    if "/Font" not in acroform.DR:
+        acroform.DR.Font = pikepdf.Dictionary()
+    if "/Helv" not in acroform.DR.Font:
+        acroform.DR.Font.Helv = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name.Font,
+                Subtype=pikepdf.Name.Type1,
+                BaseFont=pikepdf.Name.Helvetica,
+                Encoding=pikepdf.Name.WinAnsiEncoding,
+            )
+        )
+    acroform.DA = pikepdf.String("0 g /Helv 0 Tf")
+    acroform.NeedAppearances = True
+    for obj, _ in field_map.values():
+        if obj.get("/FT") not in (pikepdf.Name.Tx, pikepdf.Name.Ch):
+            continue
+        old = str(obj.get("/DA", ""))
+        size = m.group(1) if (m := _DA_SIZE_RE.search(old)) else "0"
+        colors = _DA_COLOR_RE.findall(old)
+        color = f"{colors[-1][0].strip()} {colors[-1][1]}" if colors else "0 g"
+        obj.DA = pikepdf.String(f"{color} /Helv {size} Tf")
+        report.da_fixed += 1
 
 
 def _set_catalog(pdf: pikepdf.Pdf, spec: FormSpec) -> None:
