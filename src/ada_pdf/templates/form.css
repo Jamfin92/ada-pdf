@@ -33,20 +33,26 @@ legend {
   background: #eef1f4;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 18pt;
-  row-gap: 10pt;
+/* Two-column rows via inline-block: WeasyPrint's CSS grid and flex
+   implementations misplace form widgets, so rows are built explicitly
+   in the template and cells laid out inline-block. */
+.row {
+  margin-top: 10pt;
 }
 
 .cell {
-  display: block;
+  display: inline-block;
+  vertical-align: top;
+  width: 48.5%;
   text-align: left;
 }
 
+.cell + .cell {
+  margin-left: 2.5%;
+}
+
 .cell.w2 {
-  grid-column: 1 / -1;
+  width: 100%;
 }
 
 label {
@@ -73,19 +79,17 @@ input[type="text"] {
   padding: 2pt 3pt;
 }
 
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 6pt;
-}
-
 .check-row label {
+  display: inline;
   margin-bottom: 0;
 }
 
 input[type="checkbox"] {
   appearance: auto;
+  display: inline-block;
   width: 11pt;
   height: 11pt;
   border: 0.75pt solid #555;
+  margin-right: 6pt;
+  vertical-align: middle;
 }

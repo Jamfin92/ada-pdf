@@ -156,7 +156,7 @@ def _link_structure(pdf, field_map, spec: FormSpec, report: PostProcessReport) -
     <input> sits in the DOM (after its label, inside the grid cell), so
     repurposing it puts the field in the correct reading-order position.
     Template shape relied on (verified by _cells_in_order, degraded
-    fallback otherwise): Document -> NonStruct(fieldset) -> Div(grid)
+    fallback otherwise): Document -> NonStruct(fieldset) -> Div(row)*
     -> Div(cell) [-> Div(check-row)] -> NonStruct(label), NonStruct(empty input).
     """
     struct_root = pdf.Root.get("/StructTreeRoot")
@@ -227,12 +227,12 @@ def _cells_in_order(root_kids, spec: FormSpec, report: PostProcessReport):
         return None
     cells = []
     for section, fs in zip(spec.sections, fieldsets):
-        grids = [el for el in _struct_kids(fs) if el.get("/S") == pikepdf.Name.Div]
-        if len(grids) != 1:
-            report.warnings.append(f"section {section.id}: expected 1 grid Div, found {len(grids)}")
-            return None
+        rows = [el for el in _struct_kids(fs) if el.get("/S") == pikepdf.Name.Div]
         section_cells = [
-            el for el in _struct_kids(grids[0]) if el.get("/S") == pikepdf.Name.Div
+            cell
+            for row in rows
+            for cell in _struct_kids(row)
+            if cell.get("/S") == pikepdf.Name.Div
         ]
         if len(section_cells) != len(section.fields):
             report.warnings.append(

@@ -11,21 +11,23 @@
 {% for section in spec.sections %}
 <fieldset id="{{ section.id }}">
   <legend>{{ section.title }}</legend>
-  <div class="grid">
-    {% for field in section.fields %}
+  {% for row in section.fields | rows %}
+  <div class="row">
+    {%- for field in row -%}
     <div class="cell w{{ field.width }}">
-      {% if field.type == "checkbox" %}
+      {%- if field.type == "checkbox" -%}
       <div class="check-row">
         <input type="checkbox" id="f-{{ field.name }}" name="{{ field.name }}" title="{{ field.tooltip }}">
         <label for="f-{{ field.name }}">{{ field.label }}{% if field.required %} <span class="req">(required)</span>{% endif %}</label>
       </div>
-      {% else %}
+      {%- else -%}
       <label for="f-{{ field.name }}">{{ field.label }}{% if field.hint %} <span class="hint">({{ field.hint }})</span>{% endif %}{% if field.required %} <span class="req">(required)</span>{% endif %}</label>
       <input type="text" id="f-{{ field.name }}" name="{{ field.name }}" title="{{ field.tooltip }}">
-      {% endif %}
+      {%- endif -%}
     </div>
-    {% endfor %}
+    {%- endfor -%}
   </div>
+  {% endfor %}
 </fieldset>
 {% endfor %}
 </body>

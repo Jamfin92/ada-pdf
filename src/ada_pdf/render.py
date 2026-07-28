@@ -6,8 +6,21 @@ from importlib.resources import files
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, select_autoescape
+from markupsafe import Markup
 
-from ada_pdf.spec import FormSpec
+from ada_pdf.spec import Field, FormSpec
+
+
+def group_rows(fields: tuple[Field, ...] | list[Field]) -> list[list[Field]]:
+    """Pack fields into layout rows: full-width fields get their own row,
+    single-width fields pair up two per row."""
+    rows: list[list[Field]] = []
+    for f in fields:
+        if f.width == 2 or not rows or len(rows[-1]) == 2 or rows[-1][0].width == 2:
+            rows.append([f])
+        else:
+            rows[-1].append(f)
+    return rows
 
 
 def render_html(spec: FormSpec) -> str:
@@ -15,8 +28,11 @@ def render_html(spec: FormSpec) -> str:
         loader=PackageLoader("ada_pdf", "templates"),
         autoescape=select_autoescape(["html", "j2"]),
     )
+    env.filters["rows"] = group_rows
     css = files("ada_pdf.templates").joinpath("form.css").read_text()
-    return env.get_template("form.html.j2").render(spec=spec, css=css)
+    # The stylesheet is our own trusted file; autoescaping it would mangle
+    # quoted selectors (input[type="text"]) inside <style>.
+    return env.get_template("form.html.j2").render(spec=spec, css=Markup(css))
 
 
 def render_pdf(spec: FormSpec, out_path: Path, keep_html: bool = False) -> None:
