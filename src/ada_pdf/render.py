@@ -24,9 +24,9 @@ def render_pdf(spec: FormSpec, out_path: Path, keep_html: bool = False) -> None:
     from weasyprint import HTML
 
     html = render_html(spec)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     if keep_html:
         out_path.with_suffix(".html").write_text(html)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     HTML(string=html).write_pdf(
         str(out_path),
         pdf_forms=True,
