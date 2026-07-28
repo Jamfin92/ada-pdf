@@ -1,0 +1,27 @@
+[project]
+name = "ada-pdf"
+version = "0.1.0"
+description = "Harness for generating ADA-compliant, tagged, fillable PDF forms"
+requires-python = ">=3.12"
+dependencies = [
+    "weasyprint==69.0",
+    "jinja2==3.1.6",
+    "pikepdf==10.10.0",
+    "pypdf==6.14.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==8.4.1"]
+
+[project.scripts]
+ada-pdf = "ada_pdf.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ada_pdf = ["templates/*"]

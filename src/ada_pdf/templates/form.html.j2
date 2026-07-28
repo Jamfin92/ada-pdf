@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="{{ spec.lang }}">
+<head>
+<meta charset="utf-8">
+<title>{{ spec.title }}</title>
+<style>{{ css }}</style>
+</head>
+<body>
+<h1>{{ spec.title }}</h1>
+{% if spec.intro %}<p class="intro">{{ spec.intro }}</p>{% endif %}
+{% for section in spec.sections %}
+<fieldset id="{{ section.id }}">
+  <legend>{{ section.title }}</legend>
+  <div class="grid">
+    {% for field in section.fields %}
+    <div class="cell w{{ field.width }}">
+      {% if field.type == "checkbox" %}
+      <div class="check-row">
+        <input type="checkbox" id="f-{{ field.name }}" name="{{ field.name }}" title="{{ field.tooltip }}">
+        <label for="f-{{ field.name }}">{{ field.label }}{% if field.required %} <span class="req">(required)</span>{% endif %}</label>
+      </div>
+      {% else %}
+      <label for="f-{{ field.name }}">{{ field.label }}{% if field.hint %} <span class="hint">({{ field.hint }})</span>{% endif %}{% if field.required %} <span class="req">(required)</span>{% endif %}</label>
+      <input type="text" id="f-{{ field.name }}" name="{{ field.name }}" title="{{ field.tooltip }}">
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</fieldset>
+{% endfor %}
+</body>
+</html>

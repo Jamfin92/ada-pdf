@@ -1,0 +1,91 @@
+@page {
+  size: letter;
+  margin: 0.75in;
+}
+
+html {
+  font-family: "DejaVu Sans", sans-serif;
+  font-size: 10.5pt;
+  color: #111;
+}
+
+h1 {
+  font-size: 16pt;
+  margin: 0 0 6pt 0;
+}
+
+.intro {
+  margin: 0 0 12pt 0;
+  color: #333;
+}
+
+fieldset {
+  border: 1.5pt solid #333;
+  margin: 0 0 14pt 0;
+  padding: 10pt 12pt 12pt;
+  break-inside: avoid;
+}
+
+legend {
+  font-weight: bold;
+  font-size: 12pt;
+  padding: 0 6pt;
+  background: #eef1f4;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 18pt;
+  row-gap: 10pt;
+}
+
+.cell {
+  display: block;
+  text-align: left;
+}
+
+.cell.w2 {
+  grid-column: 1 / -1;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 2pt;
+}
+
+.hint,
+.req {
+  font-weight: normal;
+  color: #444;
+}
+
+input[type="text"] {
+  appearance: auto;
+  display: block;
+  width: 100%;
+  height: 16pt;
+  border: 0.75pt solid #555;
+  border-radius: 2pt;
+  background: #fbfbfb;
+  font-size: 10.5pt;
+  padding: 2pt 3pt;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 6pt;
+}
+
+.check-row label {
+  margin-bottom: 0;
+}
+
+input[type="checkbox"] {
+  appearance: auto;
+  width: 11pt;
+  height: 11pt;
+  border: 0.75pt solid #555;
+}
