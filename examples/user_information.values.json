@@ -1,0 +1,21 @@
+{
+  "first_name": "Avery",
+  "last_name": "Quinn",
+  "middle_name": "Lee",
+  "suffix": "Jr.",
+  "date_of_birth": "04/12/1988",
+  "preferred_name": "Ave",
+  "email": "avery.quinn@example.com",
+  "phone": "555-014-2287",
+  "ok_voicemail": true,
+  "ok_email": false,
+  "street_address": "1420 Sycamore Lane",
+  "unit": "Apt 3B",
+  "city": "Springfield",
+  "state": "IL",
+  "zip": "62704",
+  "emergency_name": "Jordan Quinn",
+  "emergency_relationship": "Sibling",
+  "emergency_phone": "555-014-9911",
+  "emergency_email": "jordan.quinn@example.com"
+}

@@ -8,6 +8,18 @@ Forms are defined as declarative Python specs, rendered to semantic HTML/CSS,
 converted to a tagged PDF (PDF/UA-1 variant) by WeasyPrint, then repaired by a
 pikepdf post-processor and checked by an automated verifier.
 
+Forms can be **pre-filled** from a JSON values file, in two flavors:
+
+- **Interactive (default):** real AcroForm fields with `/V` set and baked
+  appearance streams — correct name/role/value for Acrobat and full screen
+  readers (NVDA, JAWS), still editable by the recipient.
+- **Flattened (`--flatten`):** values rendered as plain tagged text in
+  label-then-value reading order. This is the variant for browser/OS
+  read-aloud tools (Edge/Chrome Read Aloud, macOS Spoken Content): those
+  engines voice extracted *text content* and ignore form widgets entirely, no
+  matter how well-tagged, so only a flattened build is reliably read aloud by
+  them.
+
 ## Why the post-processor?
 
 WeasyPrint 69 produces tagged PDFs with fillable AcroForm fields, but (see
@@ -24,6 +36,11 @@ closes those gaps:
   back-links.
 - Catalog and viewer metadata: `/Lang`, `/MarkInfo`, `DisplayDocTitle`,
   page `/Tabs /S` (structure tab order), XMP + DocInfo title.
+- Text-field `/DA` rewritten to a standard `/Helv` font (WeasyPrint's `/DA`
+  points at a subset Identity-H font that viewers can't encode typed text
+  with), and `/AP` appearance streams baked for every text field from its
+  `/V`, with `NeedAppearances` off — so pre-filled values render in every
+  viewer, including ones that never regenerate appearances.
 
 Every step is idempotent: when a WeasyPrint release fixes #2726 natively, the
 post-processor detects the existing tagging and leaves it alone.
@@ -43,9 +60,17 @@ python3 -m venv .venv            # or: uv venv .venv
 # render + post-process + verify (non-zero exit if any check fails)
 python -m ada_pdf build user_information
 
+# pre-fill from a JSON mapping of field name -> value (bool for checkboxes)
+python -m ada_pdf build user_information --values examples/user_information.values.json
+
+# read-aloud variant: values as tagged text content, no form fields
+python -m ada_pdf build user_information --values examples/user_information.values.json --flatten
+
 # re-verify an existing PDF; --dump prints the field/tab-order table
 # and a structure-tree summary
 python -m ada_pdf verify output/user_information.pdf --spec user_information --dump
+python -m ada_pdf verify output/user_information_flat.pdf --spec user_information \
+    --values examples/user_information.values.json --flattened
 
 # list available form specs
 python -m ada_pdf list
@@ -71,7 +96,11 @@ python -m ada_pdf build user_information --keep-html
 tooltip; widget rectangles are on-page; `/Lang`, `/MarkInfo`,
 `DisplayDocTitle`, `/Tabs /S`, and titles are set; every widget is reachable
 via a `/Form` structure element in reading order with valid ParentTree
-back-links; and a second, independent parser (pypdf) sees the same fields and
+back-links; the tag tree reads `H1` then one `H2` per section, with each label
+preceding its field; supplied `--values` are stored in `/V` with baked `/AP`
+streams; for `--flattened` builds, extracted text contains title, label, and
+value strictly in reading order (the machine proof of what read-aloud tools
+voice); and a second, independent parser (pypdf) sees the same fields and
 tooltips. Run `pytest` for the same checks as a test suite.
 
 ## Manual screen-reader checklist
@@ -88,8 +117,12 @@ tooltips. Run `pytest` for the same checks as a test suite.
 
 ## Known limitations (v1)
 
-- Checkbox glyphs use non-embedded ZapfDingbats (WeasyPrint behavior) — fine
-  for screen readers, but not veraPDF/PDF-UA-certification clean.
+- Checkbox glyphs use non-embedded ZapfDingbats and text-field `/DA`/`/AP`
+  use non-embedded Helvetica (standard-14) — fine for screen readers and all
+  mainstream viewers, but not veraPDF/PDF-UA-certification clean.
+- Interactive (non-flattened) builds are announced correctly by full screen
+  readers, but browser/OS read-aloud features skip form widgets by design;
+  use `--flatten` for those.
 - No `<select>` dropdowns (inconsistent PDF viewer support) and no
   required-field (`/Ff`) enforcement; "required" is conveyed in the label and
   tooltip text.

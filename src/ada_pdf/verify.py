@@ -13,8 +13,14 @@ from pathlib import Path
 import pikepdf
 from pypdf import PdfReader
 
-from ada_pdf.postprocess import _struct_kids, _terminal_fields, _widgets_of
-from ada_pdf.spec import FieldType, FormSpec
+from ada_pdf.postprocess import (
+    PostProcessReport,
+    _cells_in_order,
+    _struct_kids,
+    _terminal_fields,
+    _widgets_of,
+)
+from ada_pdf.spec import FieldType, FormSpec, Values, validate_values
 
 
 @dataclass
@@ -42,18 +48,34 @@ class VerificationReport:
         return "\n".join(lines)
 
 
-def verify(pdf_path: Path, spec: FormSpec) -> VerificationReport:
+def verify(
+    pdf_path: Path,
+    spec: FormSpec,
+    values: Values | None = None,
+    flattened: bool = False,
+) -> VerificationReport:
     checks: list[Check] = []
     pdf = pikepdf.open(pdf_path)
     expected = spec.all_fields()
     expected_names = [f.name for f in expected]
     by_name = spec.field_by_name()
+    vals = validate_values(spec, values or {})
 
-    # --- AcroForm fields: presence, order, /TU, /FT ---
     acroform = pdf.Root.get("/AcroForm")
     terminal = (
         [t for f in acroform.Fields for t in _terminal_fields(f)] if acroform else []
     )
+
+    if flattened:
+        checks.append(Check("flattened: no form fields present", not terminal,
+                            f"found {[n for n, _ in terminal]}" if terminal else ""))
+        checks.extend(_check_catalog(pdf, spec))
+        checks.extend(_check_metadata(pdf, spec))
+        checks.append(_check_headings(pdf, spec))
+        checks.extend(_check_flatten_text(pdf_path, spec, vals))
+        return VerificationReport(checks)
+
+    # --- AcroForm fields: presence, order, /TU, /FT ---
     names = [n for n, _ in terminal]
     checks.append(Check("AcroForm field names match spec in order", names == expected_names,
                         f"pdf={names}" if names != expected_names else ""))
@@ -73,6 +95,20 @@ def verify(pdf_path: Path, spec: FormSpec) -> VerificationReport:
 
     # --- typed values must be renderable: /DA font simple + in /DR ---
     checks.append(_check_default_appearances(acroform, terminal))
+
+    # --- pre-filled values, baked appearances ---
+    if vals:
+        checks.append(_check_values(terminal, by_name, vals))
+    no_ap = [
+        name for name, obj in terminal
+        if obj.get("/FT") == pikepdf.Name.Tx
+        and any("/N" not in (w.get("/AP") or {}) for w in _widgets_of(obj))
+    ]
+    checks.append(Check("every text widget has a baked /AP /N", not no_ap, str(no_ap)))
+    checks.append(Check(
+        "NeedAppearances off (appearances are baked)",
+        acroform is None or not acroform.get("/NeedAppearances", False),
+    ))
 
     # --- widget geometry and page annot order ---
     annot_names, bad_rect = [], []
@@ -97,8 +133,22 @@ def verify(pdf_path: Path, spec: FormSpec) -> VerificationReport:
                         f"pdf={annot_names}" if annot_names != expected_names else ""))
     checks.append(Check("widget rects non-degenerate and on-page", not bad_rect, str(bad_rect)))
 
-    # --- catalog / viewer flags ---
-    checks.append(Check("/Lang set", str(pdf.Root.get("/Lang", "")) == spec.lang))
+    checks.extend(_check_catalog(pdf, spec))
+    checks.extend(_check_metadata(pdf, spec))
+
+    # --- structure tree: every widget reachable via a /Form OBJR ---
+    checks.extend(_check_structure(pdf, terminal, expected_names))
+    checks.append(_check_headings(pdf, spec))
+    checks.append(_check_label_before_field(pdf, spec))
+
+    # --- pypdf cross-check + rendered text sanity ---
+    checks.extend(_check_with_pypdf(pdf_path, spec))
+
+    return VerificationReport(checks)
+
+
+def _check_catalog(pdf: pikepdf.Pdf, spec: FormSpec) -> list[Check]:
+    checks = [Check("/Lang set", str(pdf.Root.get("/Lang", "")) == spec.lang)]
     mi = pdf.Root.get("/MarkInfo")
     checks.append(Check("/MarkInfo Marked true", bool(mi is not None and mi.get("/Marked"))))
     vp = pdf.Root.get("/ViewerPreferences")
@@ -106,22 +156,18 @@ def verify(pdf_path: Path, spec: FormSpec) -> VerificationReport:
     checks.append(Check("StructTreeRoot present", "/StructTreeRoot" in pdf.Root))
     checks.append(Check("every page /Tabs /S",
                         all(p.obj.get("/Tabs") == pikepdf.Name.S for p in pdf.pages)))
+    return checks
 
-    # --- metadata ---
+
+def _check_metadata(pdf: pikepdf.Pdf, spec: FormSpec) -> list[Check]:
+    checks = []
     with pdf.open_metadata() as meta:
         checks.append(Check("XMP dc:title matches", meta.get("dc:title") == spec.title,
                             str(meta.get("dc:title"))))
         checks.append(Check("XMP pdfuaid:part == 1", meta.get("pdfuaid:part") == "1"))
     checks.append(Check("DocInfo /Title matches",
                         str(pdf.docinfo.get("/Title", "")) == spec.title))
-
-    # --- structure tree: every widget reachable via a /Form OBJR ---
-    checks.extend(_check_structure(pdf, terminal, expected_names))
-
-    # --- pypdf cross-check + rendered text sanity ---
-    checks.extend(_check_with_pypdf(pdf_path, spec))
-
-    return VerificationReport(checks)
+    return checks
 
 
 _DA_FONT_RE = re.compile(r"/([^\s/]+)\s+[\d.]+\s+Tf\b")
@@ -191,6 +237,127 @@ def _check_structure(pdf, terminal, expected_names) -> list[Check]:
     checks.append(Check("ParentTree back-links resolve to Form elements",
                         not missing_backlink, str(missing_backlink)))
     return checks
+
+
+def _check_values(terminal, by_name, vals) -> Check:
+    """Every supplied value must be stored in the field's /V."""
+    bad = []
+    for name, obj in terminal:
+        f = by_name.get(name)
+        if f is None or name not in vals:
+            continue
+        want = vals[name]
+        v = obj.get("/V")
+        if f.type == FieldType.CHECKBOX:
+            on = v is not None and str(v) not in ("/Off", "")
+            if on != want:
+                bad.append(f"{name}={v}")
+        elif str(v or "") != want:
+            bad.append(f"{name}={v!r}")
+    return Check("field /V matches supplied values", not bad, str(bad))
+
+
+def _struct_root_kids(pdf: pikepdf.Pdf) -> list[pikepdf.Object]:
+    sr = pdf.Root.get("/StructTreeRoot")
+    if sr is None or "/K" not in sr:
+        return []
+    return list(sr.K) if isinstance(sr.K, pikepdf.Array) else [sr.K]
+
+
+def _check_headings(pdf: pikepdf.Pdf, spec: FormSpec) -> Check:
+    """Structure tree must read H1 (title) then one H2 per section."""
+    seq = []
+    stack = _struct_root_kids(pdf)[::-1]
+    while stack:
+        el = stack.pop()
+        s = el.get("/S")
+        if s in (pikepdf.Name.H1, pikepdf.Name.H2):
+            seq.append(str(s))
+        stack.extend(_struct_kids(el)[::-1])
+    want = ["/H1"] + ["/H2"] * len(spec.sections)
+    return Check("headings: H1 then one H2 per section", seq == want, f"found {seq}")
+
+
+def _elem_has_direct_text(el: pikepdf.Object) -> bool:
+    """True if the element's /K holds marked content (an MCID or MCR)."""
+    k = el.get("/K")
+    if k is None:
+        return False
+    items = list(k) if isinstance(k, pikepdf.Array) else [k]
+    for i in items:
+        if isinstance(i, pikepdf.Dictionary):
+            if i.get("/Type") == pikepdf.Name.MCR:
+                return True
+            continue
+        try:
+            int(i)  # a bare MCID
+            return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _check_label_before_field(pdf: pikepdf.Pdf, spec: FormSpec) -> Check:
+    """Within each cell, label text must precede the /Form element.
+
+    This is the tag-order guarantee behind "read the label, then the
+    field" — /Tabs /S makes announce order follow structure order.
+    """
+    cells = _cells_in_order(_struct_root_kids(pdf), spec, PostProcessReport())
+    if cells is None:
+        return Check("label precedes field in structure order", False,
+                     "structure tree shape does not match spec")
+    bad = []
+    for f, cell in zip(spec.all_fields(), cells):
+        events = []
+
+        def walk(el):
+            if el.get("/S") == pikepdf.Name.Form:
+                events.append("form")
+                return
+            if _elem_has_direct_text(el):
+                events.append("text")
+            for kid in _struct_kids(el):
+                walk(kid)
+
+        walk(cell)
+        if "form" not in events or "text" not in events[: events.index("form")]:
+            bad.append(f.name)
+    return Check("label precedes field in structure order", not bad, str(bad))
+
+
+def _stripped_text(pdf_path: Path) -> str:
+    reader = PdfReader(str(pdf_path))
+    return "".join("".join(page.extract_text() for page in reader.pages).split())
+
+
+def _check_flatten_text(pdf_path: Path, spec: FormSpec, vals) -> list[Check]:
+    """Sequential-order proof for read-aloud: title, then per field label
+    then value, each strictly after the previous match in extracted text.
+
+    Extraction order is what browser/OS read-aloud tools voice, so this
+    is the machine check of "labels then their values, sequentially".
+    """
+    text = _stripped_text(pdf_path)
+    problems = []
+    cursor = 0
+    for section in spec.sections:
+        tokens = [("section title", section.title)]
+        for f in section.fields:
+            tokens.append((f"label {f.name}", f.label))
+            if f.name in vals:
+                tokens.append((f"value {f.name}", f.display_value(vals[f.name])))
+        for what, token in tokens:
+            needle = "".join(str(token).split())
+            if not needle:
+                continue
+            idx = text.find(needle, cursor)
+            if idx < 0:
+                problems.append(f"{what} ({token!r}) not found after position {cursor}")
+            else:
+                cursor = idx + len(needle)
+    return [Check("flattened text reads title, label, value in order",
+                  not problems, "; ".join(problems))]
 
 
 def _check_with_pypdf(pdf_path: Path, spec: FormSpec) -> list[Check]:

@@ -14,9 +14,13 @@ into the structure tree. This module closes those gaps:
    WeasyPrint's /DA points at the page's subset-embedded Identity-H
    font, which viewers cannot encode typed values with — the value
    renders blank and screen readers in browse mode read only labels.
+5. /AP /N appearance streams baked for text fields from their /V
+   (pre-filled values), with NeedAppearances off, so values render in
+   every viewer rather than only ones that regenerate appearances.
 
 Every step is idempotent, so re-running (or upgrading to a WeasyPrint
-that fixes #2726 natively) is harmless.
+that fixes #2726 natively) is harmless. Flattened builds (values as
+plain text content, no form fields) only get the catalog/metadata steps.
 """
 
 from __future__ import annotations
@@ -27,14 +31,16 @@ from pathlib import Path
 
 import pikepdf
 
-from ada_pdf.spec import FieldType, FormSpec
+from ada_pdf.spec import FieldType, FormSpec, Values, validate_values
 
 
 @dataclass
 class PostProcessReport:
     tooltips_set: int = 0
     da_fixed: int = 0
-    structure_mode: str = "skipped"  # "repurposed" | "appended" | "already-tagged"
+    values_set: int = 0
+    appearances_set: int = 0
+    structure_mode: str = "skipped"  # "repurposed" | "appended" | "already-tagged" | "flattened"
     warnings: list[str] = dc_field(default_factory=list)
 
 
@@ -96,12 +102,28 @@ def _already_tagged(root_kids: list[pikepdf.Object]) -> bool:
     return False
 
 
-def fix(pdf_path: Path, spec: FormSpec) -> PostProcessReport:
+def fix(
+    pdf_path: Path,
+    spec: FormSpec,
+    flattened: bool = False,
+    values: Values | None = None,
+) -> PostProcessReport:
     report = PostProcessReport()
     with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
+        if flattened:
+            # Flattened variant has no form fields; values are plain tagged
+            # text content, so only catalog/metadata steps apply.
+            report.structure_mode = "flattened"
+            _set_catalog(pdf, spec)
+            _set_tabs(pdf)
+            _set_doc_info(pdf, spec, report)
+            pdf.save(pdf_path)
+            return report
         field_map = _build_field_map(pdf, spec)
         _set_tooltips(field_map, spec, report)
+        _set_values(field_map, spec, values or {}, report)
         _fix_default_appearances(pdf, field_map, report)
+        _generate_text_appearances(pdf, field_map, report)
         _set_catalog(pdf, spec)
         _set_tabs(pdf)
         _set_doc_info(pdf, spec, report)
@@ -133,6 +155,42 @@ def _set_tooltips(field_map, spec: FormSpec, report: PostProcessReport) -> None:
         report.tooltips_set += 1
 
 
+def _checkbox_on_state(widget: pikepdf.Object) -> pikepdf.Name:
+    """The widget's non-Off appearance state name (WeasyPrint uses /on)."""
+    ap = widget.get("/AP")
+    normal = ap.get("/N") if ap is not None else None
+    if normal is not None:
+        for key in normal.keys():
+            if key != "/Off":
+                return pikepdf.Name(key)
+    return pikepdf.Name("/on")
+
+
+def _set_values(field_map, spec: FormSpec, values: Values, report) -> None:
+    """Write pre-fill values into /V (and /AS for checkboxes).
+
+    Text values are not passed through the HTML: WeasyPrint would tag a
+    phantom empty span for them inside the input's placeholder element,
+    which breaks reading-order repurposing. Checkbox checked-ness *is*
+    set in the HTML so WeasyPrint authors the right appearance state;
+    this re-asserts /V so a values-only rebuild is still correct.
+    """
+    values = validate_values(spec, values)
+    for spec_field in spec.all_fields():
+        if spec_field.name not in values:
+            continue
+        obj, widgets = field_map[spec_field.name]
+        value = values[spec_field.name]
+        if spec_field.type == FieldType.CHECKBOX:
+            state = _checkbox_on_state(widgets[0]) if value else pikepdf.Name.Off
+            obj.V = state
+            for w in widgets:
+                w.AS = state
+        else:
+            obj.V = pikepdf.String(str(value))
+        report.values_set += 1
+
+
 _DA_SIZE_RE = re.compile(r"([\d.]+)\s+Tf\b")
 _DA_COLOR_RE = re.compile(r"((?:[\d.]+\s+){1,4})(rg|g|k)\b")
 
@@ -158,7 +216,10 @@ def _fix_default_appearances(pdf, field_map, report: PostProcessReport) -> None:
             )
         )
     acroform.DA = pikepdf.String("0 g /Helv 0 Tf")
-    acroform.NeedAppearances = True
+    # Appearance streams are baked by _generate_text_appearances, so the
+    # viewer is not asked to regenerate them on open (strict readers and
+    # print paths ignore NeedAppearances; a baked /AP works everywhere).
+    acroform.NeedAppearances = False
     for obj, _ in field_map.values():
         if obj.get("/FT") not in (pikepdf.Name.Tx, pikepdf.Name.Ch):
             continue
@@ -168,6 +229,63 @@ def _fix_default_appearances(pdf, field_map, report: PostProcessReport) -> None:
         color = f"{colors[-1][0].strip()} {colors[-1][1]}" if colors else "0 g"
         obj.DA = pikepdf.String(f"{color} /Helv {size} Tf")
         report.da_fixed += 1
+
+
+def _escape_pdf_string(data: bytes) -> bytes:
+    return data.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+def _generate_text_appearances(pdf, field_map, report: PostProcessReport) -> None:
+    """Bake /AP /N appearance streams for text fields from their /V.
+
+    WeasyPrint sets /V from the input's value attribute but authors no
+    appearance, so the typed value is invisible in viewers that don't
+    honor NeedAppearances (print pipelines, strict readers). Baking the
+    appearance makes the value part of the file. Runs for every text
+    field (empty /V included) so the pass is deterministic and idempotent.
+    """
+    helv = pdf.Root.AcroForm.DR.Font.Helv
+    for name, (obj, widgets) in field_map.items():
+        if obj.get("/FT") != pikepdf.Name.Tx:
+            continue
+        value = str(obj.get("/V", ""))
+        try:
+            encoded = value.encode("cp1252")
+        except UnicodeEncodeError:
+            report.warnings.append(
+                f"field {name}: value not WinAnsi-encodable; characters replaced"
+            )
+            encoded = value.encode("cp1252", errors="replace")
+        da = str(obj.get("/DA", ""))
+        size = float(m.group(1)) if (m := _DA_SIZE_RE.search(da)) else 0.0
+        colors = _DA_COLOR_RE.findall(da)
+        color = f"{colors[-1][0].strip()} {colors[-1][1]}" if colors else "0 g"
+        for w in widgets:
+            raw = [float(x) for x in w.Rect]
+            x0, x1 = sorted((raw[0], raw[2]))
+            y0, y1 = sorted((raw[1], raw[3]))
+            width, height = x1 - x0, y1 - y0
+            fs = size if size > 0 else min(height - 4, 10.5)
+            if fs <= 0:
+                fs = 10.5
+            # Vertically center the baseline, allowing for Helvetica's
+            # ~0.21em descender; clamp so tiny rects still show text.
+            ty = max((height - fs) / 2 + 0.21 * fs, 1.0)
+            content = (
+                b"/Tx BMC\nq\nBT\n"
+                + f"{color} /Helv {fs:g} Tf\n2 {ty:.2f} Td\n".encode("ascii")
+                + b"(" + _escape_pdf_string(encoded) + b") Tj\n"
+                + b"ET\nQ\nEMC\n"
+            )
+            stream = pikepdf.Stream(pdf, content)
+            stream.Type = pikepdf.Name.XObject
+            stream.Subtype = pikepdf.Name.Form
+            stream.BBox = pikepdf.Array([0, 0, width, height])
+            stream.Resources = pikepdf.Dictionary(
+                Font=pikepdf.Dictionary(Helv=helv)
+            )
+            w.AP = pikepdf.Dictionary(N=stream)
+            report.appearances_set += 1
 
 
 def _set_catalog(pdf: pikepdf.Pdf, spec: FormSpec) -> None:
@@ -200,7 +318,7 @@ def _link_structure(pdf, field_map, spec: FormSpec, report: PostProcessReport) -
     <input> sits in the DOM (after its label, inside the grid cell), so
     repurposing it puts the field in the correct reading-order position.
     Template shape relied on (verified by _cells_in_order, degraded
-    fallback otherwise): Document -> NonStruct(fieldset) -> Div(row)*
+    fallback otherwise): Document -> Sect(section) -> [H2], Div(row)*
     -> Div(cell) [-> Div(check-row)] -> NonStruct(label), NonStruct(empty input).
     """
     struct_root = pdf.Root.get("/StructTreeRoot")
@@ -262,11 +380,11 @@ def _cells_in_order(root_kids, spec: FormSpec, report: PostProcessReport):
         return None
     document = root_kids[0]
     fieldsets = [
-        el for el in _struct_kids(document) if el.get("/S") == pikepdf.Name.NonStruct
+        el for el in _struct_kids(document) if el.get("/S") == pikepdf.Name.Sect
     ]
     if len(fieldsets) != len(spec.sections):
         report.warnings.append(
-            f"expected {len(spec.sections)} fieldset elements, found {len(fieldsets)}"
+            f"expected {len(spec.sections)} section elements, found {len(fieldsets)}"
         )
         return None
     cells = []

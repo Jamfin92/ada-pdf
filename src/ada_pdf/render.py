@@ -8,7 +8,7 @@ from pathlib import Path
 from jinja2 import Environment, PackageLoader, select_autoescape
 from markupsafe import Markup
 
-from ada_pdf.spec import Field, FormSpec
+from ada_pdf.spec import Field, FormSpec, Values, validate_values
 
 
 def group_rows(fields: tuple[Field, ...] | list[Field]) -> list[list[Field]]:
@@ -23,7 +23,9 @@ def group_rows(fields: tuple[Field, ...] | list[Field]) -> list[list[Field]]:
     return rows
 
 
-def render_html(spec: FormSpec) -> str:
+def render_html(
+    spec: FormSpec, values: Values | None = None, flatten: bool = False
+) -> str:
     env = Environment(
         loader=PackageLoader("ada_pdf", "templates"),
         autoescape=select_autoescape(["html", "j2"]),
@@ -32,14 +34,25 @@ def render_html(spec: FormSpec) -> str:
     css = files("ada_pdf.templates").joinpath("form.css").read_text()
     # The stylesheet is our own trusted file; autoescaping it would mangle
     # quoted selectors (input[type="text"]) inside <style>.
-    return env.get_template("form.html.j2").render(spec=spec, css=Markup(css))
+    return env.get_template("form.html.j2").render(
+        spec=spec,
+        css=Markup(css),
+        values=validate_values(spec, values or {}),
+        flatten=flatten,
+    )
 
 
-def render_pdf(spec: FormSpec, out_path: Path, keep_html: bool = False) -> None:
+def render_pdf(
+    spec: FormSpec,
+    out_path: Path,
+    keep_html: bool = False,
+    values: Values | None = None,
+    flatten: bool = False,
+) -> None:
     # Imported here so `ada-pdf list` works even if system Pango is missing.
     from weasyprint import HTML
 
-    html = render_html(spec)
+    html = render_html(spec, values=values, flatten=flatten)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if keep_html:
         out_path.with_suffix(".html").write_text(html)

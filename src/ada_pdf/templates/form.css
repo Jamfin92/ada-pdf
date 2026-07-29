@@ -19,17 +19,21 @@ h1 {
   color: #333;
 }
 
-fieldset {
+/* Sections are <section>/<h2> (not fieldset/legend) so WeasyPrint tags
+   real Sect/H2 structure elements — legends tag as NonStruct, which
+   loses the heading semantics screen readers navigate by. */
+section {
   border: 1.5pt solid #333;
   margin: 0 0 14pt 0;
   padding: 10pt 12pt 12pt;
   break-inside: avoid;
 }
 
-legend {
+section > h2 {
   font-weight: bold;
   font-size: 12pt;
-  padding: 0 6pt;
+  margin: 0 0 2pt 0;
+  padding: 2pt 6pt;
   background: #eef1f4;
 }
 
@@ -79,6 +83,20 @@ input[type="text"] {
   padding: 2pt 3pt;
 }
 
+/* Flattened variant: the typed value as text content, same geometry as
+   the input it replaces, so read-aloud tools that only voice extracted
+   text hear label then value. */
+.value-box {
+  display: block;
+  width: 100%;
+  height: 16pt;
+  border: 0.75pt solid #555;
+  border-radius: 2pt;
+  background: #fbfbfb;
+  font-size: 10.5pt;
+  padding: 2pt 3pt;
+}
+
 .check-row label {
   display: inline;
   margin-bottom: 0;
@@ -90,6 +108,16 @@ input[type="checkbox"] {
   width: 11pt;
   height: 11pt;
   border: 0.75pt solid #555;
-  margin-right: 6pt;
+  margin-left: 6pt;
   vertical-align: middle;
+}
+
+.value-box.check-value {
+  display: inline-block;
+  width: auto;
+  min-width: 24pt;
+  height: auto;
+  margin-left: 6pt;
+  vertical-align: middle;
+  text-align: center;
 }

@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.1"]
+dev = ["pytest==8.4.1", "pypdfium2==5.12.1"]
 
 [project.scripts]
 ada-pdf = "ada_pdf.cli:main"
